@@ -17,8 +17,16 @@ def tslope(pts):
     return med(sl)
 
 
+def num(v, default=0.0):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
 def project(g):
-    d = g["daily_visits"]
+    d = [num(x) for x in (g.get("daily_visits") or [])]
     nz = [(i, x) for i, x in enumerate(d) if x > 0]
     vals = [x for _, x in nz]
     core = sorted(vals)[:-2] if len(vals) > 4 else vals
@@ -29,34 +37,40 @@ def project(g):
     s_rec = tslope([p for p in pts if p[0] >= 6])
     slope = s_all if s_rec is None else 0.3 * s_rec + 0.7 * s_all
     level = med([x for _, x in w[-4:]]) if w else 0
-    favr = g["favorites"] / max(g["visits"], 1)
-    stay = max(0.35, min(1.25, 0.55 + 2.2 * favr + 0.02 * g["avg_session_min"]))
+    favr = num(g.get("favorites")) / max(num(g.get("visits")), 1)
+    stay = max(0.35, min(1.25, 0.55 + 2.2 * favr + 0.02 * num(g.get("avg_session_min"))))
     ge = slope * stay
     if len(nz) <= 4:
         ge = min(ge, 0.05)
     ge = max(-0.06, min(0.22, ge))
     tot = sum(level * math.exp(ge * t * math.exp(-t / 60)) for t in range(1, 31))
-    return g["visits"] + tot
+    return num(g.get("visits")) + tot
+
+
+def series(g):
+    return [num(x) for x in (g.get("daily_visits") or [])]
 
 
 def drift(games):
-    est = [g for g in games if g["visits"] >= 25000]
+    est = [g for g in games if num(g.get("visits")) >= 25000]
     if not est:
         return 0.0, 0.0
-    n = len(est[0]["daily_visits"])
-    agg = [sum(g["daily_visits"][t] for g in est) for t in range(n)]
+    n = min(len(series(g)) for g in est)
+    if n < 3:
+        return 0.0, 0.0
+    agg = [sum(series(g)[t] for g in est) for t in range(n)]
     a = tslope([(t, math.log(x + 1)) for t, x in enumerate(agg)]) or 0.0
     m = med([
-        tslope([(t, math.log(x + 1)) for t, x in enumerate(g["daily_visits"]) if x > 0]) or 0.0
+        tslope([(t, math.log(x + 1)) for t, x in enumerate(series(g)) if x > 0]) or 0.0
         for g in est
     ])
     return a, m
 
 
 def solve(snap):
-    games = snap["games"]
+    games = [g for g in (snap.get("games") or []) if g.get("id") is not None]
     scored = sorted(
-        ((project(g), g["id"]) for g in games if g["visits"] < 25000),
+        ((project(g), g["id"]) for g in games if num(g.get("visits")) < 25000),
         key=lambda x: (-x[0], x[1]),
     )
     picks = [gid for p, gid in scored if p >= 85000][:10]
