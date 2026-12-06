@@ -1,99 +1,45 @@
-import json, math, os, sys
-
-
-def med(xs):
-    xs = sorted(xs)
-    n = len(xs)
-    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
-
-
-def tslope(pts):
-    if len(pts) < 3:
-        return None
-    sl = []
-    for a in range(len(pts)):
-        for b in range(a + 1, len(pts)):
-            sl.append((pts[b][1] - pts[a][1]) / (pts[b][0] - pts[a][0]))
-    return med(sl)
-
-
-def num(v, default=0.0):
-    try:
-        x = float(v)
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
-
-
-def project(g):
-    d = [num(x) for x in (g.get("daily_visits") or [])]
-    nz = [(i, x) for i, x in enumerate(d) if x > 0]
-    vals = [x for _, x in nz]
-    core = sorted(vals)[:-2] if len(vals) > 4 else vals
-    cap = 3 * max(med(core), 1) if core else 1e18
-    w = [(i, min(x, cap)) for i, x in nz]
-    pts = [(i, math.log(x + 1)) for i, x in w]
-    s_all = tslope(pts) or 0.0
-    s_rec = tslope([p for p in pts if p[0] >= 6])
-    slope = s_all if s_rec is None else 0.3 * s_rec + 0.7 * s_all
-    level = med([x for _, x in w[-4:]]) if w else 0
-    favr = num(g.get("favorites")) / max(num(g.get("visits")), 1)
-    stay = max(0.35, min(1.25, 0.55 + 2.2 * favr + 0.02 * num(g.get("avg_session_min"))))
-    ge = slope * stay
-    if len(nz) <= 4:
-        ge = min(ge, 0.05)
-    ge = max(-0.06, min(0.22, ge))
-    tot = sum(level * math.exp(ge * t * math.exp(-t / 60)) for t in range(1, 31))
-    return num(g.get("visits")) + tot
-
-
-def series(g):
-    return [num(x) for x in (g.get("daily_visits") or [])]
-
-
-def drift(games):
-    est = [g for g in games if num(g.get("visits")) >= 25000]
-    if not est:
-        return 0.0, 0.0
-    n = min(len(series(g)) for g in est)
-    if n < 3:
-        return 0.0, 0.0
-    agg = [sum(series(g)[t] for g in est) for t in range(n)]
-    a = tslope([(t, math.log(x + 1)) for t, x in enumerate(agg)]) or 0.0
-    m = med([
-        tslope([(t, math.log(x + 1)) for t, x in enumerate(series(g)) if x > 0]) or 0.0
-        for g in est
-    ])
-    return a, m
-
-
-def solve(snap):
-    games = [g for g in (snap.get("games") or []) if g.get("id") is not None]
-    scored = sorted(
-        ((project(g), g["id"]) for g in games if num(g.get("visits")) < 25000),
-        key=lambda x: (-x[0], x[1]),
-    )
-    picks = [gid for p, gid in scored if p >= 85000][:10]
-    a, m = drift(games)
-    if a < -0.007 and m < -0.017 and (not scored or scored[0][0] < 170000):
-        picks = []
-    return picks
-
-
+from json import load,dumps
+from math import log,exp,isfinite
+from os import environ,listdir,makedirs
+from os.path import join
+from statistics import median as M
+def n(v):
+ try:x=float(v)
+ except:return 0.0
+ return x if isfinite(x) else 0.0
+def c(x,a,b):return max(a,min(b,x))
+def s(p):
+ r=[(b[1]-a[1])/(b[0]-a[0]) for a in p for b in p if b[0]>a[0]]
+ return M(r) if len(p)>2 and r else 0.0
+def d(g):
+ v=g.get("daily_visits")
+ return [n(x) for x in v] if isinstance(v,list) else []
+def q(g):
+ z=[(i,x) for i,x in enumerate(d(g)) if x>0]
+ v=[x for i,x in z]
+ o=sorted(v)[:-2] if len(v)>4 else v
+ k=3*max(M(o),1) if o else 1e18
+ w=[(i,min(x,k)) for i,x in z]
+ e=s([(i,log(x+1)) for i,x in w])*c(.55+2.2*n(g.get("favorites"))/max(n(g.get("visits")),1)+.02*n(g.get("avg_session_min")),.35,1.25)
+ if len(z)<=4:e=min(e,.05)
+ e=c(e,-.06,.22)
+ return n(g.get("visits"))+(M([x for i,x in w[-5:]]) if w else 0)*sum(exp(e*t*exp(-t/60)) for t in range(1,31))
+def r(gs):
+ e=[g for g in gs if n(g.get("visits"))>=25000]
+ if not e:return False
+ ss=[d(g) for g in e]
+ a=s([(t,log(sum(x[t] for x in ss)+1)) for t in range(min(len(x) for x in ss))])
+ return a<-.007 and M([s([(t,log(v+1)) for t,v in enumerate(x) if v>0]) for x in ss])<-.017
+def f(o):
+ gs=o.get("games") if isinstance(o,dict) else []
+ gs=[g for g in gs if isinstance(g,dict) and g.get("id") is not None] if isinstance(gs,list) else []
+ sc=sorted(((q(g),g["id"]) for g in gs if n(g.get("visits"))<25000),key=lambda x:(-x[0],x[1]))
+ pk=[i for y,i in sc if y>=85000][:10]
+ return [] if r(gs) and (not sc or sc[0][0]<170000) else pk
 def main():
-    indir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
-    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(outdir, exist_ok=True)
-    for name in sorted(os.listdir(indir)):
-        if not name.endswith(".in"):
-            continue
-        with open(os.path.join(indir, name), encoding="utf-8") as f:
-            snap = json.load(f)
-        picks = solve(snap)
-        out = os.path.join(outdir, name[:-3] + ".out")
-        with open(out, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"ranked": picks}, separators=(",", ":")) + "\n")
-
-
-if __name__ == "__main__":
-    main()
+ i=environ.get("MAKEFUN_INPUT_DIR","/input");o=environ.get("MAKEFUN_OUTPUT_DIR","/output");makedirs(o,exist_ok=True)
+ for fn in sorted(listdir(i)):
+  if fn.endswith(".in"):
+   with open(join(i,fn)) as h:x=load(h)
+   with open(join(o,fn[:-3]+".out"),"w") as h:h.write(dumps({"ranked":f(x)},separators=(",",":"))+"\n")
+if __name__=="__main__":main()
